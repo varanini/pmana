@@ -122,6 +122,7 @@ def IterateCERN(
 
 def GaussianFitToChannel(
     MeasurementPath,
+    Timestamp=None, 
     rebin = False,
     debug = False,
     IS_DT5781 = False,
@@ -155,7 +156,7 @@ def GaussianFitToChannel(
         ---
         Provides a Pandas dataframe with the results.
     """
-
+    
     Output = []
 
     # extract measurement data
@@ -341,3 +342,15 @@ def MergeCampaigns(
     )
 
     return MergedOutput, MergedTemperatures
+def rebin_by_factor(df, factor, xcol='BinCenter'):
+    df = df.copy().reset_index(drop=True)
+
+    # group index
+    groups = numpy.arange(len(df)) // factor
+
+    rebinned = df.groupby(groups).agg({
+        xcol: 'mean',   # new bin center
+        **{col: 'sum' for col in df.columns if col != xcol}
+    })
+
+    return rebinned

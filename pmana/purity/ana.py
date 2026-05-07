@@ -1,5 +1,6 @@
 import numpy
 import scipy
+import pmana
 
 from pmana.purity.config import DEFAULT_ANALYSIS_CONFIGURATION, ResolveConfiguration
 
@@ -8,10 +9,13 @@ from pmana.utils.io import ExtractSingleMeasurement
 
 def ExtractICPeak(
     MeasurementPath,
+    BACKGROUND=None,
+    BKG_MODE=None,   # None | "subtract" | "add"
     Timestamp = None,
     PM_TAG = 'Long',
     DEBUG_MODE = False,
-    ANALYSIS_CONFIGURATION = DEFAULT_ANALYSIS_CONFIGURATION
+    ANALYSIS_CONFIGURATION = DEFAULT_ANALYSIS_CONFIGURATION,
+    REBIN = 1
 ):
 
     """
@@ -40,7 +44,7 @@ def ExtractICPeak(
         Provides the IC peak position, IC peak width, and inner-outer scaling factor.
         Optionally provides the IC spectra.
     """
-
+    
     if Timestamp is not None:
         ANALYSIS_CONFIGURATION = ResolveConfiguration(ANALYSIS_CONFIGURATION, Timestamp)
 
@@ -55,6 +59,43 @@ def ExtractICPeak(
         COL_NAMES = ['binCenter', 'F1', 'F2', 'F3', 'F4'],
         DELIMITER = ','
     )
+    #rebin data
+    
+    Data = [pmana.utils.anatestdata.rebin_by_factor(d, factor=REBIN) for d in Data]
+    if BACKGROUND is not None and BKG_MODE is not None:
+        RebinBkg = [pmana.utils.anatestdata.rebin_by_factor(d, factor=REBIN) for d in BACKGROUND]
+
+        def op(d, b):
+            if BKG_MODE == "subtract":
+                return d - b
+            elif BKG_MODE == "add":
+                return d + b
+            else:
+                raise ValueError("BKG_MODE must be None, 'subtract', or 'add'")
+
+        diff_list = [None] * len(Data)
+
+        if PM_TAG == "Long":
+            for i, (df, bkg) in enumerate(zip(Data, RebinBkg)):
+                tmp = df.copy()
+                tmp["Population"] = op(df["Population"], bkg["Population"])
+                diff_list[i] = tmp
+
+        elif PM_TAG == "Short":
+            mapping = {0: 2, 1: 3}
+            for i, df in enumerate(Data):
+                tmp = df.copy()
+                if i in mapping:
+                    bkg = RebinBkg[mapping[i]]
+                    tmp["Population"] = op(df["Population"], bkg["Population"])
+                diff_list[i] = tmp
+
+    else:
+        diff_list = Data
+
+    Data = diff_list
+    
+    print(f'Analyzing {MeasurementPath}...')
     print(f'[{PM_TAG}] Analyzing {MeasurementPath}...')
     print(f'[{PM_TAG}] Calibration is {ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']} on inner and {ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']} on outer.')
 
