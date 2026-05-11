@@ -1,6 +1,7 @@
 import numpy
 import scipy
 import pmana
+import matplotlib.pyplot as plt
 
 from pmana.purity.config import DEFAULT_ANALYSIS_CONFIGURATION, ResolveConfiguration
 
@@ -15,7 +16,8 @@ def ExtractICPeak(
     PM_TAG = 'Long',
     DEBUG_MODE = False,
     ANALYSIS_CONFIGURATION = DEFAULT_ANALYSIS_CONFIGURATION,
-    REBIN = 1
+    REBIN = 1,
+    PLOT = False
 ):
 
     """
@@ -168,6 +170,58 @@ def ExtractICPeak(
     IC = yInner[mask] - yOuter_interp[mask] * ScalingFactor
     IC[IC < 0] = 0.
 
+
+    # normalize outer spectrum
+    yOuter_norm = yOuter_interp * ScalingFactor
+
+    # difference spectrum
+    diff = yInner[mask] - yOuter_norm[mask]
+
+    # optional normalization for display
+    norm = numpy.max(yInner[mask])
+    
+    if PLOT:
+        fig, ax = plt.subplots(figsize=(7,4))
+
+    # --- spectra ---
+        ax.step(
+            diff_list[CH_INNER]['BinCenter'],
+            yInner,
+            label='Inner',
+            lw=2
+        )
+
+        ax.step(
+            diff_list[CH_OUTER]['BinCenter'],
+            yOuter * ScalingFactor,
+            label='Outer (scaled)',
+            lw=2
+        )
+
+    # --- IC difference ---
+        ax.step(
+            xIC,
+            IC,
+            label='IC (Inner - Outer)',
+            lw=2,
+            color='black'
+        )
+
+
+# --- cosmetics ---
+        ax.set_xlabel("Pulse height [V]")
+        ax.set_ylabel("Amplitude")
+        ax.set_title(f"{PM_TAG} spectrum")
+
+    # --- plot ---
+
+    #ax.legend()
+    if PLOT:
+        ax.grid(alpha=0.4)
+        if PM_TAG == "Long":
+            ax.set_xlim(0.1,0.7)
+        elif PM_TAG == "Short":
+            ax.set_xlim(0.1,0.7)
     # extract IC peak
     IC_PEAK_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}ICPeakSearchLimits']
     IC_Pos_Idx = numpy.where((xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1]))[0][numpy.argmax(IC[(xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1])])]
@@ -176,12 +230,13 @@ def ExtractICPeak(
     # fit the IC peak around the identified max
     ICFitFunction = ANALYSIS_CONFIGURATION[f'ICFitter']
     GAUS_FIT_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}GausFitLimits']
-
+    x_fit_data=xIC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
+    y_fit_data=IC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
     try:
         pars, covs = scipy.optimize.curve_fit(
             ICFitFunction, 
-            xIC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])], 
-            IC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])], 
+            x_fit_data,
+            y_fit_data,
             p0 = (IC[IC_Pos_Idx], xIC[IC_Pos_Idx], 0.1),
             maxfev = 2000
         ) 
@@ -190,7 +245,42 @@ def ExtractICPeak(
         print(f"Catched a fit failure in {MeasurementPath}. Please look into it.")
         pars = numpy.ones(3)
         errs = numpy.ones(3)
+        covs = numpy.ones(3)
+    m1, m2, m3 = pars
 
+    # centers
+    c1 = m2
+    c2 = m2 * 1.0747
+    c3 = m2 * 1.0861
+        # components
+    g1 = m1 * numpy.exp(-(x_fit_data - c1)**2 / (m3**2))
+    g2 = m1 * 0.262 * numpy.exp(-(x_fit_data - c2)**2 / (m3**2))
+    g3 = m1 * 0.077 * numpy.exp(-(x_fit_data - c3)**2 / (m3**2))
+    if PLOT:
+        ax.plot(x_fit_data, g1, '--', color='blue',   label='Main Gaussian')
+        ax.plot(x_fit_data, g2, '--', color='green',  label='2nd Gaussian')
+        ax.plot(x_fit_data, g3, '--', color='purple', label='3rd Gaussian')
+    errs = numpy.sqrt(numpy.diag(covs))
+    if PLOT: 
+        ax.axvline(c1, color='red',   linestyle=':', label=f'μ1 = {c1:.4f}± {errs[1]:.4f}')
+        ypos = ax.get_ylim()[1] * 0.9
+
+    if PM_TAG == "Long":
+        xpos = 0.35
+    elif PM_TAG == "Short":
+        xpos = 0.45
+    if PLOT:
+        ax.plot(x_fit_data, y_fit_data, color='red', lw=2)
+    if PLOT: 
+        ax.text(
+            xpos,
+            ypos,
+            f'μ = {pars[1]:.4f}± {errs[1]:.4f}',
+            rotation=0,
+            ha='center',
+            va='bottom',
+            color='red'
+        )
     if not DEBUG_MODE:
         return [pars[1], errs[1], ScalingFactor]
     else:
@@ -249,11 +339,13 @@ def GetLifetime_DoublePrM(
         return lifetime
 
     # error on the lifetime
-    lifetime_err = abs(dt) \
-        / (numpy.log(ICPeak_Long / ICPeak_Short)**2)  \
+    lifetime_err = (
+        numpy.abs(dt)
+        / (numpy.log(ICPeak_Long / ICPeak_Short) ** 2)
         * numpy.sqrt(
-            pow(ICPeak_Long_err / ICPeak_Long, 2) +
-            pow(ICPeak_Short_err / ICPeak_Short, 2)
+            (ICPeak_Long_err / ICPeak_Long) ** 2
+            + (ICPeak_Short_err / ICPeak_Short) ** 2
         )
+    )
 
     return lifetime, lifetime_err
