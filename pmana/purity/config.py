@@ -35,7 +35,7 @@ DEFAULT_ANALYSIS_CONFIGURATION = {
     'OuterShortCalibration'         : 1.,
     'ICFitter'                      : TripleGaus,   # simple Gaussain fit or triple-Gaussian fit currently supported
     'ShortGausFitLimits'            : (0.15, 0.15), # fitting limits around the peak for the short Pr.M.
-    'LongGausFitLimits'             : (0.1, 0.15),  # fitting limits around the peak for the long Pr.M.
+    'LongGausFitLimits'             : (0.3, 0.8),  # fitting limits around the peak for the long Pr.M.
     'ShortComptonSearchLimits'      : (0.3, 0.7),   # peak height window to look for the Compton edge
     'ShortMinComptonSearchLowLimit' : 0.3,          # low limit when going backwards from the Compton edge to look for the valley
     'LongComptonSearchLimits'       : (0.15, 0.7),  # peak height window to look for the Compton edge
@@ -60,7 +60,7 @@ DEFAULT_ANALYSIS_CONFIGURATION = {
 def ResolveConfiguration(
     Config, 
     Timestamp, 
-    CONFIG_CHANGES = CALIBRATION_CHANGES
+    CONFIG_CHANGES = CALIBRATION_CHANGES #coldbox is the default
 ):
     # grab the configuration
     resolved = dict(Config)

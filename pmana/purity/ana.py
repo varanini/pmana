@@ -5,19 +5,22 @@ import matplotlib.pyplot as plt
 
 from pmana.purity.config import DEFAULT_ANALYSIS_CONFIGURATION, ResolveConfiguration
 
-from pmana.utils.fitting import Gaus, TripleGaus
+from pmana.utils.fitting import Gaus, TripleGaus, TripleGausConst
 from pmana.utils.io import ExtractSingleMeasurement
 
 def ExtractICPeak(
     MeasurementPath,
+    Data=None,
     BACKGROUND=None,
+    COLDBOX = False,
     BKG_MODE=None,   # None | "subtract" | "add"
     Timestamp = None,
     PM_TAG = 'Long',
     DEBUG_MODE = False,
     ANALYSIS_CONFIGURATION = DEFAULT_ANALYSIS_CONFIGURATION,
     REBIN = 1,
-    PLOT = False
+    PLOT = False,
+    IS_CSV = True
 ):
 
     """
@@ -46,21 +49,45 @@ def ExtractICPeak(
         Provides the IC peak position, IC peak width, and inner-outer scaling factor.
         Optionally provides the IC spectra.
     """
-    
-    if Timestamp is not None:
+    print("extractICpeak",Timestamp)
+    ReferenceIntegral=70000
+    if Timestamp is not None and COLDBOX == True:
         ANALYSIS_CONFIGURATION = ResolveConfiguration(ANALYSIS_CONFIGURATION, Timestamp)
 
     # verify Pr.M. tag
     assert PM_TAG == 'Long' or PM_TAG == 'Short', \
            "The `PM_TAG` you used is not supported. Use `'Long'` or `'Short'`."
 
-    # get data
-    Data = ExtractSingleMeasurement(
-        MeasurementPath,
-        IS_CSV = True,
-        COL_NAMES = ['binCenter', 'F1', 'F2', 'F3', 'F4'],
-        DELIMITER = ','
-    )
+    # get data only if not supplied directly
+    if Data is None:
+
+        if MeasurementPath is None:
+            raise ValueError(
+                "Must provide either MeasurementPath or Data"
+            )
+
+        if IS_CSV:
+
+            Data = ExtractSingleMeasurement(
+                MeasurementPath,
+                IS_CSV=True,
+                COL_NAMES=['binCenter', 'F1', 'F2', 'F3', 'F4'],
+                DELIMITER=','
+            )
+
+        else:
+
+            Data = ExtractSingleMeasurement(
+                MeasurementPath,
+                IS_CSV=False,
+                COL_NAMES=['BinCenter', 'Population'],
+                DELIMITER=','
+            )
+
+    else:
+
+        # avoid modifying caller's spectra
+        Data = [d.copy() for d in Data]
     #rebin data
     
     Data = [pmana.utils.anatestdata.rebin_by_factor(d, factor=REBIN) for d in Data]
@@ -96,30 +123,43 @@ def ExtractICPeak(
         diff_list = Data
 
     Data = diff_list
+
     
-    print(f'Analyzing {MeasurementPath}...')
     print(f'[{PM_TAG}] Analyzing {MeasurementPath}...')
     print(f'[{PM_TAG}] Calibration is {ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']} on inner and {ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']} on outer.')
+    CH_INNER = ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Channel']
+    CH_OUTER = ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Channel']
+    
+    Data[CH_INNER]['BinCenter'] = (
+        Data[CH_INNER]['BinCenter']
+        / ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+    )
+
+    Data[CH_OUTER]['BinCenter'] = (
+        Data[CH_OUTER]['BinCenter']
+        / ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+    )
 
     # get inner anode
-    CH_INNER = ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Channel']
-    xInner = Data[CH_INNER]['BinCenter'] / ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
-    yInner = Data[CH_INNER]['Population']
+    xInner = Data[CH_INNER]['BinCenter'].to_numpy()
+    xOuter = Data[CH_OUTER]['BinCenter'].to_numpy()
 
-    # get outer anode
-    CH_OUTER = ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Channel']
-    xOuter = Data[CH_OUTER]['BinCenter'] / ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
-    yOuter = Data[CH_OUTER]['Population']
+    yInner = Data[CH_INNER]['Population'].to_numpy()
+    yOuter = Data[CH_OUTER]['Population'].to_numpy()
 
     # identify the Compton edge on the outer channel
     COMPTON_SEARCH_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}ComptonSearchLimits']
+    print('COMPTON SEARCH LIMITS',COMPTON_SEARCH_LIMITS)
     mask = (xOuter > COMPTON_SEARCH_LIMITS[0]) & (xOuter < COMPTON_SEARCH_LIMITS[1])
     indices = numpy.where(mask)[0]
     ComptonEdgeIdx = indices[numpy.argmax(yOuter[mask])]
-    ComptonEdge = xOuter.iloc[ComptonEdgeIdx]
+    ComptonEdge = xOuter[ComptonEdgeIdx]
+
+    
 
     # identify the valley before the Compton edge
     MIN_COMPTON_SEARCH_LOW_LIM = ANALYSIS_CONFIGURATION[f'{PM_TAG}MinComptonSearchLowLimit']
+    print('after iloc',MIN_COMPTON_SEARCH_LOW_LIM,ComptonEdge)
     mask = (xOuter > MIN_COMPTON_SEARCH_LOW_LIM) & (xOuter < ComptonEdge)
     indices = numpy.where(mask)[0]
     MinimumComptonIdx = indices[numpy.argmin(yOuter[mask])]
@@ -135,6 +175,18 @@ def ExtractICPeak(
         case 'rising':
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > MiddleComptonEdge - 0.025) & (xOuter < MiddleComptonEdge + 0.025)])
             yComptonEdge_Inner = numpy.mean(yInner[(xInner > MiddleComptonEdge - 0.025) & (xInner < MiddleComptonEdge + 0.025)])
+            mask_inner = (
+                (xInner > MiddleComptonEdge - 0.025) &
+                (xInner < MiddleComptonEdge + 0.025)
+            )
+            print("MinimumComptonEdge =", MinimumComptonEdge)
+            print("ComptonEdgeIdx =", ComptonEdgeIdx)
+            print("MiddleComptonEdge =", MiddleComptonEdge)
+            print("selected bins =", numpy.sum(mask_inner))
+
+            print(xInner[mask_inner])
+            #print(yInner[mask_inner])
+            print(yInner)
             CE = MiddleComptonEdge
         case 'min':
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > MinimumComptonEdge - 0.025) & (xOuter < MinimumComptonEdge + 0.025)])
@@ -156,20 +208,39 @@ def ExtractICPeak(
         ScalingFactor = ANALYSIS_CONFIGURATION[f'ExternalScaleFactor{PM_TAG}']
 
     # logging...
-    print(f"[{PM_TAG}] Inner/outer scale factor is {ScalingFactor}." )
+    print(f"[{PM_TAG}] compton edge position is {ComptonEdge}." )
+    print(f"[{PM_TAG}] minimum edge position is {MinimumComptonEdge}." )
+    print(f"[{PM_TAG}] middle edge position is {MiddleComptonEdge}." )
 
+    print(f"[{PM_TAG}] Inner/outer scale factor is {ScalingFactor}." )
+    print("len xInner", len(xInner))
+    print("len xOuter", len(xOuter))
+
+    print("xInner head")
+    print(xInner[:10])
+
+    print("xOuter head")
+    print(xOuter[:10])
+
+    print("yInner head")
+    print(yInner[:10])
+
+    print("yOuter head")
+    print(yOuter[:10])
     # equalize x axis
     xLow = numpy.max([numpy.min(xInner), numpy.min(xOuter)])
     xHigh = numpy.min([numpy.max(xInner), numpy.max(xOuter)])
-
+    print('xlow',xLow,'xhigh',xHigh)
     # get difference between inner spectrum and normalized outer spectrum
     InterpOuter = scipy.interpolate.interp1d(xOuter, yOuter, bounds_error=False, fill_value=0)
     yOuter_interp = InterpOuter(xInner)
     mask = (xInner > xLow) & (xInner < xHigh)
     xIC = xInner[mask]
     IC = yInner[mask] - yOuter_interp[mask] * ScalingFactor
-    IC[IC < 0] = 0.
+    IC_Integral = numpy.sum(IC)
 
+    #IC *= ReferenceIntegral / IC_Integral
+    #IC[IC < 0] = 0.
 
     # normalize outer spectrum
     yOuter_norm = yOuter_interp * ScalingFactor
@@ -179,24 +250,31 @@ def ExtractICPeak(
 
     # optional normalization for display
     norm = numpy.max(yInner[mask])
-    
+
+    mask_high = xIC > 0.4
+
+    max_after_04 = numpy.max(IC[mask_high])
+
+    mask_low = xIC < 0.4
+
+    max_before_04 = numpy.max(IC[mask_low])
+
+
+    print(
+        f"MASK PEAK {Timestamp}  "
+        f"max(IC[x>0.4]) = {max_after_04:.1f}"
+    )
+
+    if max_after_04 < 500 and max_before_04 > 10000:
+        print(f"BAD SPECTRUM: {MeasurementPath}")   
+
     if PLOT:
         fig, ax = plt.subplots(figsize=(7,4))
 
-    # --- spectra ---
-        ax.step(
-            diff_list[CH_INNER]['BinCenter'],
-            yInner,
-            label='Inner',
-            lw=2
-        )
 
-        ax.step(
-            diff_list[CH_OUTER]['BinCenter'],
-            yOuter * ScalingFactor,
-            label='Outer (scaled)',
-            lw=2
-        )
+        ax.step(Data[CH_INNER]['BinCenter'], yInner)
+        ax.step(Data[CH_OUTER]['BinCenter'], yOuter * ScalingFactor)
+        ax.step(xIC, IC)
 
     # --- IC difference ---
         ax.step(
@@ -211,7 +289,9 @@ def ExtractICPeak(
 # --- cosmetics ---
         ax.set_xlabel("Pulse height [V]")
         ax.set_ylabel("Amplitude")
-        ax.set_title(f"{PM_TAG} spectrum")
+        # ax.set_title(
+        #     f"{PM_TAG} PrM — {Timestamp.strftime('%Y-%m-%d %H:%M')}"
+        # )
 
     # --- plot ---
 
@@ -219,47 +299,77 @@ def ExtractICPeak(
     if PLOT:
         ax.grid(alpha=0.4)
         if PM_TAG == "Long":
-            ax.set_xlim(0.1,0.7)
+            ax.set_xlim(0.1,1.7)
         elif PM_TAG == "Short":
-            ax.set_xlim(0.1,0.7)
+            ax.set_xlim(0.1,1.7)
+
     # extract IC peak
     IC_PEAK_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}ICPeakSearchLimits']
     IC_Pos_Idx = numpy.where((xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1]))[0][numpy.argmax(IC[(xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1])])]
-    IC_Pos = xIC.iloc[IC_Pos_Idx] 
+    IC_Pos = xIC[IC_Pos_Idx] 
+    if PLOT:
+        ax.axvline(
+            IC_Pos,
+            color='orange',
+            lw=2,
+            ls='--',
+            label=f'Peak search max = {IC_Pos:.3f} V'
+        )
 
     # fit the IC peak around the identified max
     ICFitFunction = ANALYSIS_CONFIGURATION[f'ICFitter']
     GAUS_FIT_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}GausFitLimits']
+    print('peak search limits',IC_PEAK_LIMITS)
     x_fit_data=xIC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
     y_fit_data=IC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
+
     try:
         pars, covs = scipy.optimize.curve_fit(
-            ICFitFunction, 
+            TripleGausConst,
             x_fit_data,
             y_fit_data,
-            p0 = (IC[IC_Pos_Idx], xIC[IC_Pos_Idx], 0.1),
-            maxfev = 2000
-        ) 
+            p0=(
+                IC[IC_Pos_Idx],   # A
+                xIC[IC_Pos_Idx],  # mu
+                0.1,              # sigma
+                0.0,              # baseline
+            ),
+            # bounds=(
+            #     [0, 0, 0, 0],
+            #     [numpy.inf, numpy.inf, numpy.inf, numpy.inf]
+            # )
+        )
         errs = numpy.sqrt(numpy.diag(covs))
     except RuntimeError:
         print(f"Catched a fit failure in {MeasurementPath}. Please look into it.")
         pars = numpy.ones(3)
         errs = numpy.ones(3)
         covs = numpy.ones(3)
-    m1, m2, m3 = pars
+    m1, m2, m3, m4 = pars
+    #m1, m2, m3 = pars
 
     # centers
     c1 = m2
     c2 = m2 * 1.0747
     c3 = m2 * 1.0861
         # components
-    g1 = m1 * numpy.exp(-(x_fit_data - c1)**2 / (m3**2))
-    g2 = m1 * 0.262 * numpy.exp(-(x_fit_data - c2)**2 / (m3**2))
-    g3 = m1 * 0.077 * numpy.exp(-(x_fit_data - c3)**2 / (m3**2))
+    g1 = m1 * numpy.exp(-(x_fit_data - c1)**2 / (2 * m3**2))
+    g2 = m1 * 0.262 * numpy.exp(-(x_fit_data - c2)**2 / (2 * m3**2))
+    g3 = m1 * 0.077 * numpy.exp(-(x_fit_data - c3)**2 / (2 * m3**2))
+
+    fit_total = g1 + g2 + g3 + m4
+ 
     if PLOT:
         ax.plot(x_fit_data, g1, '--', color='blue',   label='Main Gaussian')
         ax.plot(x_fit_data, g2, '--', color='green',  label='2nd Gaussian')
         ax.plot(x_fit_data, g3, '--', color='purple', label='3rd Gaussian')
+        ax.plot(
+            x_fit_data,
+            numpy.full_like(x_fit_data, m4),
+            '--',
+            color='brown',
+            label=f'Background = {m4:.1f}'
+        )
     errs = numpy.sqrt(numpy.diag(covs))
     if PLOT: 
         ax.axvline(c1, color='red',   linestyle=':', label=f'μ1 = {c1:.4f}± {errs[1]:.4f}')
@@ -270,7 +380,7 @@ def ExtractICPeak(
     elif PM_TAG == "Short":
         xpos = 0.45
     if PLOT:
-        ax.plot(x_fit_data, y_fit_data, color='red', lw=2)
+        ax.plot(x_fit_data, fit_total, color='red', lw=2)
     if PLOT: 
         ax.text(
             xpos,
@@ -281,10 +391,11 @@ def ExtractICPeak(
             va='bottom',
             color='red'
         )
-    if not DEBUG_MODE:
-        return [pars[1], errs[1], ScalingFactor]
-    else:
-        return [pars, errs, ScalingFactor, CE, numpy.array(xIC).astype(float), numpy.array(IC).astype(float)]
+
+#    if not DEBUG_MODE:
+    return [pars[1], errs[1], ScalingFactor, m4, IC_Integral ]
+#    else:
+#        return [pars, errs, ScalingFactor, CE, numpy.array(xIC).astype(float), numpy.array(IC).astype(float)]
 
 def GetAsymptoticPrMVoltage(
     ShortIC,
@@ -329,15 +440,23 @@ def GetLifetime_DoublePrM(
     DRIFT_VELOCITY = 1.547      # mm / us
 ):
 
+
+    ICPeak_Short = numpy.asarray(ICPeak_Short, dtype=float)
+    ICPeak_Long = numpy.asarray(ICPeak_Long, dtype=float)
+
+    ICPeak_Short_err = numpy.asarray(ICPeak_Short_err, dtype=float)
+    ICPeak_Long_err = numpy.asarray(ICPeak_Long_err, dtype=float)
+
     # drift time difference
     dt = (SHORT_DRIFT_LENGTH - LONG_DRIFT_LENGTH) / DRIFT_VELOCITY
 
+    print('attenuation',ICPeak_Long / ICPeak_Short)
     # electron lifetime
     lifetime = dt / numpy.log(ICPeak_Long / ICPeak_Short)
 
     if ICPeak_Short_err is None or ICPeak_Long_err is None:
         return lifetime
-
+    print('dt',dt,'log attenuation',numpy.log(ICPeak_Long / ICPeak_Short))
     # error on the lifetime
     lifetime_err = (
         numpy.abs(dt)
@@ -349,3 +468,277 @@ def GetLifetime_DoublePrM(
     )
 
     return lifetime, lifetime_err
+
+def CalibrateLifetimeAgainstUV(
+    ICPeak_Short,
+    ICPeak_Long,
+    ICPeak_Short_err = None,
+    ICPeak_Long_err = None,
+    SHORT_DRIFT_LENGTH = 40,    # mm
+    LONG_DRIFT_LENGTH = 500,    # mm
+    DRIFT_VELOCITY = 1.547,     # mm / us
+    UVLIFETIME = 20 # ms
+):
+    print(type(ICPeak_Short))
+    print(type(ICPeak_Long))
+
+    print(ICPeak_Short.dtype)
+    print(ICPeak_Long.dtype)
+
+    ICPeak_Short = numpy.asarray(ICPeak_Short, dtype=float)
+    ICPeak_Long = numpy.asarray(ICPeak_Long, dtype=float)
+
+    ICPeak_Short_err = numpy.asarray(ICPeak_Short_err, dtype=float)
+    ICPeak_Long_err = numpy.asarray(ICPeak_Long_err, dtype=float)
+
+    # drift time difference
+    dt = (SHORT_DRIFT_LENGTH - LONG_DRIFT_LENGTH) / DRIFT_VELOCITY
+
+    # calibration factor determined with UV 
+    calfactor = ICPeak_Short / ICPeak_Long * numpy.exp(UVLIFETIME/dt)
+    print('ratio',ICPeak_Short / ICPeak_Long)
+    print('exp',numpy.exp(UVLIFETIME/dt))
+    
+
+    return calfactor
+def ExtractICPeakFromData(
+    Data,
+    PM_TAG='Long',
+    ANALYSIS_CONFIGURATION=DEFAULT_ANALYSIS_CONFIGURATION,
+    PLOT=True
+):
+
+    # channels
+    CH_INNER = ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Channel']
+    CH_OUTER = ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Channel']
+
+    # make copies so original data are untouched
+    Data = [d.copy() for d in Data]
+
+    # apply calibration
+    Data[CH_INNER]['BinCenter'] /= (
+        ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+    )
+
+    Data[CH_OUTER]['BinCenter'] /= (
+        ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+    )
+
+    # spectra
+    xInner = Data[CH_INNER]['BinCenter'].to_numpy()
+    yInner = Data[CH_INNER]['Population'].to_numpy()
+
+    xOuter = Data[CH_OUTER]['BinCenter'].to_numpy()
+    yOuter = Data[CH_OUTER]['Population'].to_numpy()
+
+    # --------------------------------------------------
+    # Compton edge search
+    # --------------------------------------------------
+
+    COMPTON_SEARCH_LIMITS = (
+        ANALYSIS_CONFIGURATION[f'{PM_TAG}ComptonSearchLimits']
+    )
+
+    mask = (
+        (xOuter > COMPTON_SEARCH_LIMITS[0]) &
+        (xOuter < COMPTON_SEARCH_LIMITS[1])
+    )
+
+    indices = numpy.where(mask)[0]
+
+    ComptonEdgeIdx = indices[
+        numpy.argmax(yOuter[mask])
+    ]
+
+    ComptonEdge = xOuter[ComptonEdgeIdx]
+
+    MIN_COMPTON_SEARCH_LOW_LIM = (
+        ANALYSIS_CONFIGURATION[
+            f'{PM_TAG}MinComptonSearchLowLimit'
+        ]
+    )
+
+    mask = (
+        (xOuter > MIN_COMPTON_SEARCH_LOW_LIM) &
+        (xOuter < ComptonEdge)
+    )
+
+    indices = numpy.where(mask)[0]
+
+    MinimumComptonIdx = indices[
+        numpy.argmin(yOuter[mask])
+    ]
+
+    MiddleComptonEdgeIdx = (
+        MinimumComptonIdx + ComptonEdgeIdx
+    ) // 2
+
+    MiddleComptonEdge = (
+        xOuter[MiddleComptonEdgeIdx]
+    )
+
+    # scaling factor
+    yComptonEdge_Outer = numpy.mean(
+        yOuter[
+            (xOuter > MiddleComptonEdge - 0.025) &
+            (xOuter < MiddleComptonEdge + 0.025)
+        ]
+    )
+
+    yComptonEdge_Inner = numpy.mean(
+        yInner[
+            (xInner > MiddleComptonEdge - 0.025) &
+            (xInner < MiddleComptonEdge + 0.025)
+        ]
+    )
+
+    ScalingFactor = (
+        yComptonEdge_Inner /
+        yComptonEdge_Outer
+    )
+
+    # --------------------------------------------------
+    # Build IC spectrum
+    # --------------------------------------------------
+
+    xLow = max(
+        numpy.min(xInner),
+        numpy.min(xOuter)
+    )
+
+    xHigh = min(
+        numpy.max(xInner),
+        numpy.max(xOuter)
+    )
+
+    InterpOuter = scipy.interpolate.interp1d(
+        xOuter,
+        yOuter,
+        bounds_error=False,
+        fill_value=0
+    )
+
+    yOuterInterp = InterpOuter(xInner)
+
+    mask = (
+        (xInner > xLow) &
+        (xInner < xHigh)
+    )
+
+    xIC = xInner[mask]
+
+    IC = (
+        yInner[mask]
+        - ScalingFactor * yOuterInterp[mask]
+    )
+
+    IC[IC < 0] = 0
+
+    # --------------------------------------------------
+    # Peak search
+    # --------------------------------------------------
+
+    IC_PEAK_LIMITS = (
+        ANALYSIS_CONFIGURATION[
+            f'{PM_TAG}ICPeakSearchLimits'
+        ]
+    )
+
+    peak_mask = (
+        (xIC >= IC_PEAK_LIMITS[0]) &
+        (xIC <= IC_PEAK_LIMITS[1])
+    )
+
+    IC_Pos_Idx = numpy.where(
+        peak_mask
+    )[0][
+        numpy.argmax(IC[peak_mask])
+    ]
+
+    IC_Pos = xIC[IC_Pos_Idx]
+
+    # --------------------------------------------------
+    # Triple Gaussian fit
+    # --------------------------------------------------
+
+    GAUS_FIT_LIMITS = (
+        ANALYSIS_CONFIGURATION[
+            f'{PM_TAG}GausFitLimits'
+        ]
+    )
+
+    fit_mask = (
+        (xIC > IC_Pos - GAUS_FIT_LIMITS[0]) &
+        (xIC < IC_Pos + GAUS_FIT_LIMITS[1])
+    )
+
+    x_fit_data = xIC[fit_mask]
+    y_fit_data = IC[fit_mask]
+
+    pars, covs = scipy.optimize.curve_fit(
+        TripleGausConst,
+        x_fit_data,
+        y_fit_data,
+        p0=(
+            IC[IC_Pos_Idx],
+            IC_Pos,
+            0.1,
+            0.0
+        ),
+        bounds=(
+            [0, 0, 0, 0],
+            [numpy.inf, numpy.inf,
+             numpy.inf, numpy.inf]
+        )
+    )
+
+    errs = numpy.sqrt(
+        numpy.diag(covs)
+    )
+
+    # --------------------------------------------------
+    # Plot
+    # --------------------------------------------------
+
+    if PLOT:
+
+        fig, ax = plt.subplots(
+            figsize=(8,4)
+        )
+
+        ax.step(
+            xIC,
+            IC,
+            color='black',
+            label='Summed IC spectrum'
+        )
+
+        ax.plot(
+            x_fit_data,
+            TripleGausConst(
+                x_fit_data,
+                *pars
+            ),
+            color='red',
+            lw=2,
+            label='Fit'
+        )
+
+        ax.legend()
+        ax.grid(alpha=0.3)
+
+        ax.set_xlabel(
+            "Pulse height [V]"
+        )
+
+        ax.set_ylabel(
+            "Counts"
+        )
+
+        plt.show()
+
+    print(
+        f"Peak = {pars[1]:.4f} ± {errs[1]:.4f} V"
+    )
+
+    return pars, errs, ScalingFactor

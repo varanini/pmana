@@ -273,13 +273,39 @@ def ExtractSingleMeasurement(
 
     if not IS_CSV:
         # find and sort all files starting with 'F'
-        FileList = sorted(glob.glob(os.path.join(FilePath, CHANNEL_KEY)))
+        search_pattern = os.path.join(FilePath, CHANNEL_KEY)
+        print(f"[DEBUG] Searching: {search_pattern}")
 
-        # read all files into a list of DataFrames
-        Data = [
-            pandas.read_csv(f, skiprows=N_SKIP_LINES, names=COL_NAMES, delimiter=DELIMITER)
-            for f in FileList
-        ]
+        FileList = sorted(glob.glob(search_pattern))
+        print(f"[DEBUG] Files found: {len(FileList)}")
+        for f in FileList:
+            print(f"  {f}")
+
+        if not FileList:
+            print("[DEBUG] No files matched — check FilePath and CHANNEL_KEY")
+        
+        Data = []
+        for f in FileList:
+            print(f"[DEBUG] Reading: {f}")
+            try:
+                df = pandas.read_csv(f, skiprows=N_SKIP_LINES, names=COL_NAMES, delimiter=DELIMITER)
+                print(f"  → shape: {df.shape}, columns: {df.columns.tolist()}")
+                if df.empty:
+                    print(f"  ⚠ DataFrame is empty!")
+                Data.append(df)
+            except Exception as e:
+                print(f"  ✗ Failed to read: {e}")
+
+        print(f"Loaded {f}")
+        print(df.head(3))
+        for i, d in enumerate(Data):
+            print(
+                f"CH{i+1}",
+                "max =", d['Population'].max(),
+                "sum =", d['Population'].sum(),
+                "peak @",
+                d.loc[d['Population'].idxmax(), 'BinCenter']
+            )
     else:
         # in the CSV format (as of March, 2026) all channels come from the same file
         DataAll = pandas.read_csv(FilePath, names=COL_NAMES, delimiter=DELIMITER, skiprows=1)

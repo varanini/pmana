@@ -135,7 +135,9 @@ def PlotSingleChannel(
     DISPLAY_FIT = True,
     SKIP_NROWS = 0,
     BINNAME = 'BinCenter',
-    COUNTNAME = 'Population'
+    COUNTNAME = 'Population',
+    label=None,
+    calibration = 1.0   # ← ADD THIS
 ):
     """
         Plot the content of a channel, 
@@ -165,22 +167,42 @@ def PlotSingleChannel(
     if SKIP_NROWS > 0:
         print(f"Skipping the first {SKIP_NROWS} rows.")
         CHData = CHData.iloc[SKIP_NROWS:].reset_index(drop=True)
+    
+
+    
+    if rebin and rebin != 1:
+        import pmana
+        CHData = pmana.utils.anatestdata.rebin_by_factor(CHData, factor=rebin)
+
+    if label is None:
+        label = f"CH{channel}"
 
     # adaptively extract bin edges
     Diffs = numpy.diff(sorted(CHData[BINNAME]))
     BinWidth = round(numpy.median(Diffs), 6)
     BinEdges = numpy.append(CHData[BINNAME] - BinWidth / 2, CHData[BINNAME].iloc[-1] + BinWidth / 2)
-    if rebin:
-        BinEdges = BinEdges[::2]
     
+    # recalibrated x axis
+    print('plot calibration',calibration)
+    xcal = CHData[BINNAME] / calibration
+
+    # recompute edges consistently
+    Diffs = numpy.diff(sorted(xcal))
+    BinWidth = round(numpy.median(Diffs), 6)
+
+    BinEdges = numpy.append(
+        xcal - BinWidth / 2,
+        xcal.iloc[-1] + BinWidth / 2
+    )
+
     # plot channel data
     y, bins, _ = ax.hist(
-        CHData[BINNAME],
+        xcal,
         bins = BinEdges,
         weights = CHData[COUNTNAME],
         alpha=0.5,
         histtype="stepfilled",
-        label=f"CH{channel}",
+        label=label,
         fc=f"C{channel}",
         ec=f"C{channel}"
     )
