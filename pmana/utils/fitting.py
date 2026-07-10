@@ -38,7 +38,7 @@ def TripleGaus(
     S
 ):
     """
-    Triple Gaussian + constant background.
+    Triple Gaussian 
     """
 
     return (

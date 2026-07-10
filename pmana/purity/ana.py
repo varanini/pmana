@@ -424,6 +424,8 @@ def GetLifetime_SinglePrM(
     
     # drift time difference
     dt = DRIFT_LENGTH / DRIFT_VELOCITY
+    dt1 = DRIFT_LENGTH / 1.538
+    dt2 = DRIFT_LENGTH / 1.635
 
     # electron lifetime
     lifetime = dt / numpy.log(ICPeak_Asymptotic / ICPeak)
@@ -515,14 +517,14 @@ def ExtractICPeakFromData(
     # make copies so original data are untouched
     Data = [d.copy() for d in Data]
 
-    # apply calibration
-    Data[CH_INNER]['BinCenter'] /= (
-        ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
-    )
+    # # apply calibration
+    # Data[CH_INNER]['BinCenter'] /= (
+    #     ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+    # )
 
-    Data[CH_OUTER]['BinCenter'] /= (
-        ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
-    )
+    # Data[CH_OUTER]['BinCenter'] /= (
+    #     ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+    # )
 
     # spectra
     xInner = Data[CH_INNER]['BinCenter'].to_numpy()
