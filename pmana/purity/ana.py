@@ -49,7 +49,7 @@ def ExtractICPeak(
         Provides the IC peak position, IC peak width, and inner-outer scaling factor.
         Optionally provides the IC spectra.
     """
-    print("extractICpeak",Timestamp)
+    # print("extractICpeak",Timestamp)
     ReferenceIntegral=70000
     if Timestamp is not None and COLDBOX == True:
         ANALYSIS_CONFIGURATION = ResolveConfiguration(ANALYSIS_CONFIGURATION, Timestamp)
@@ -125,20 +125,36 @@ def ExtractICPeak(
     Data = diff_list
 
     
-    print(f'[{PM_TAG}] Analyzing {MeasurementPath}...')
-    print(f'[{PM_TAG}] Calibration is {ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']} on inner and {ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']} on outer.')
+    # print(f'[{PM_TAG}] Analyzing {MeasurementPath}...')
+    # print(f'[{PM_TAG}] Calibration is {ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']} on inner and {ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']} on outer.')
     CH_INNER = ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Channel']
     CH_OUTER = ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Channel']
     
-    Data[CH_INNER]['BinCenter'] = (
-        Data[CH_INNER]['BinCenter']
-        / ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+    CH_INNER = ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Channel']
+    CH_OUTER = ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Channel']
+
+    CALIBRATION_START = ANALYSIS_CONFIGURATION.get(
+        f'{PM_TAG}CalibrationStart',
+        None
     )
 
-    Data[CH_OUTER]['BinCenter'] = (
-        Data[CH_OUTER]['BinCenter']
-        / ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+    calibration_active = (
+        CALIBRATION_START is None
+        or Timestamp is None
+        or Timestamp >= CALIBRATION_START
     )
+
+    if calibration_active:
+
+        Data[CH_INNER]['BinCenter'] = (
+            Data[CH_INNER]['BinCenter']
+            / ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+        )
+
+        Data[CH_OUTER]['BinCenter'] = (
+            Data[CH_OUTER]['BinCenter']
+            / ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+        )
 
     # get inner anode
     xInner = Data[CH_INNER]['BinCenter'].to_numpy()
@@ -147,9 +163,56 @@ def ExtractICPeak(
     yInner = Data[CH_INNER]['Population'].to_numpy()
     yOuter = Data[CH_OUTER]['Population'].to_numpy()
 
+    # Maximum of the inner spectrum
+    InnerMaxIdx = numpy.nanargmax(yInner)
+    InnerMaxHeight = yInner[InnerMaxIdx]
+   
+    InnerMaxPosition = xInner[InnerMaxIdx]
+
+    print(
+            f"{Timestamp} {PM_TAG}: CHECKING max(yInner) = {numpy.max(yInner):.1f}"
+        )
+    # Reject only Short PrM spectra above threshold
+    SHORT_MAX_THRESHOLD = ANALYSIS_CONFIGURATION.get('ShortMaxThreshold', 1000)
+
+    if (
+        SHORT_MAX_THRESHOLD is not None
+        and PM_TAG == "Short"
+        and InnerMaxHeight > SHORT_MAX_THRESHOLD
+    ):
+
+        print(
+            f"REJECTED: {Timestamp} "
+            f"{PM_TAG} max(yInner) = {InnerMaxHeight:.0f} "
+            f"> {SHORT_MAX_THRESHOLD}"
+        )
+
+        if not DEBUG_MODE:
+            return [
+                -1,                 # IC peak
+                -1,                 # IC peak error
+                -1,                 # scaling factor
+                -1,                 # constant
+                -1,                 # integral
+                -1,                 # Compton edge
+                InnerMaxHeight,     # actual spectrum maximum
+                InnerMaxPosition,   # position of maximum
+                -1,                 # escale
+                -1                  # chi2 (Compton region)
+            ]
+        else:
+            return [
+                numpy.full(4, numpy.nan),   # pars (A, mu, sigma, baseline)
+                numpy.full(4, numpy.nan),   # errs
+                -1,                          # ScalingFactor
+                -1,                          # CE
+                numpy.array([]),             # xIC
+                numpy.array([])              # IC
+            ]
+
     # identify the Compton edge on the outer channel
     COMPTON_SEARCH_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}ComptonSearchLimits']
-    print('COMPTON SEARCH LIMITS',COMPTON_SEARCH_LIMITS)
+    # print('COMPTON SEARCH LIMITS',COMPTON_SEARCH_LIMITS)
     mask = (xOuter > COMPTON_SEARCH_LIMITS[0]) & (xOuter < COMPTON_SEARCH_LIMITS[1])
     indices = numpy.where(mask)[0]
     ComptonEdgeIdx = indices[numpy.argmax(yOuter[mask])]
@@ -159,7 +222,7 @@ def ExtractICPeak(
 
     # identify the valley before the Compton edge
     MIN_COMPTON_SEARCH_LOW_LIM = ANALYSIS_CONFIGURATION[f'{PM_TAG}MinComptonSearchLowLimit']
-    print('after iloc',MIN_COMPTON_SEARCH_LOW_LIM,ComptonEdge)
+    # print('after iloc',MIN_COMPTON_SEARCH_LOW_LIM,ComptonEdge)
     mask = (xOuter > MIN_COMPTON_SEARCH_LOW_LIM) & (xOuter < ComptonEdge)
     indices = numpy.where(mask)[0]
     MinimumComptonIdx = indices[numpy.argmin(yOuter[mask])]
@@ -172,6 +235,150 @@ def ExtractICPeak(
     # normalize the outer spectrum on the inner spectrum, based on the chosen mode...
     MODE = ANALYSIS_CONFIGURATION[f'ComptonMode']
     match MODE:
+        case 'chi2':
+
+            # Compton region over which the spectra are compared
+            x_min = MinimumComptonEdge
+            x_max = ComptonEdge
+
+            # Interpolate outer spectrum onto inner binning
+            interp_outer = scipy.interpolate.interp1d(
+                xOuter,
+                yOuter,
+                bounds_error=False,
+                fill_value=numpy.nan
+            )
+
+            yOuter_on_inner = interp_outer(xInner)
+
+            # Select Compton region
+            mask_chi2 = (
+                (xInner >= x_min) &
+                (xInner <= x_max) &
+                numpy.isfinite(yOuter_on_inner)
+            )
+
+            inner = yInner[mask_chi2]
+            outer = yOuter_on_inner[mask_chi2]
+
+            # Chi2 as a function of normalization factor
+            def chi2(scale):
+
+                variance = inner + scale**2 * outer
+
+                valid = variance > 0
+
+                return numpy.sum(
+                    (inner[valid] - scale * outer[valid])**2
+                    / variance[valid]
+                )
+
+            # Find normalization factor minimizing chi2
+            result = scipy.optimize.minimize_scalar(
+                chi2,
+                bounds=(0.1, 10.0),
+                method='bounded'
+            )
+
+            ScalingFactor = result.x
+
+            chi2_min = result.fun
+            ndof = numpy.sum(mask_chi2) - 1
+
+            CE = MiddleComptonEdge
+
+            # print(
+            #     f"[{PM_TAG}] Chi2 normalization:"
+            #     f" scale = {ScalingFactor:.5f},"
+            #     f" chi2 = {chi2_min:.2f},"
+            #     f" ndof = {ndof},"
+            #     f" chi2/ndof = {chi2_min/ndof:.2f}"
+            # )
+
+        case 'chi2scale':
+
+            # Compton region over which the spectra are compared
+            x_min = MinimumComptonEdge
+            x_max = ComptonEdge
+
+            # Interpolate outer spectrum on its own (already
+            # Outer{PM_TAG}Calibration-corrected) axis. `escale` fits a
+            # *residual* energy-axis correction on top of that.
+            interp_outer = scipy.interpolate.interp1d(
+                xOuter,
+                yOuter,
+                bounds_error=False,
+                fill_value=numpy.nan
+            )
+
+            # Compton region on the inner axis (fixed, doesn't move with escale)
+            mask_chi2 = (
+                (xInner >= x_min) &
+                (xInner <= x_max)
+            )
+
+            inner = yInner[mask_chi2]
+            x_region = xInner[mask_chi2]
+
+            # How much residual gain mismatch is physically expected on
+            # top of Outer{PM_TAG}Calibration; regularizes escale so
+            # scale/escale don't trade off against each other unbounded.
+            ESCALE_PRIOR_SIGMA = 0.05
+
+            # Chi2 as a function of (amplitude scale, energy-axis scale)
+            def chi2scale(params):
+
+                scale, escale = params
+
+                outer = interp_outer(x_region / escale)
+
+                finite = numpy.isfinite(outer)
+
+                variance = inner[finite] + scale**2 * outer[finite]
+
+                valid = variance > 0
+
+                data_term = numpy.sum(
+                    (inner[finite][valid] - scale * outer[finite][valid])**2
+                    / variance[valid]
+                )
+
+                prior_term = ((escale - 1.0) / ESCALE_PRIOR_SIGMA) ** 2
+
+                return data_term + prior_term
+
+            # Find (scale, escale) minimizing chi2
+            result = scipy.optimize.minimize(
+                chi2scale,
+                x0=[1.0, 1.0],
+                bounds=[(0.1, 10.0), (0.5, 2.0)],
+                method='L-BFGS-B'
+            )
+
+            ScalingFactor, EnergyScaleCorrection = result.x
+
+            chi2_min = result.fun
+            ndof = numpy.sum(mask_chi2) - 2
+
+            CE = MiddleComptonEdge
+
+            if ScalingFactor >= 9.9:
+                print(
+                    f"[{PM_TAG}] scale hit upper bound: "
+                    f"scale={ScalingFactor:.3f}, "
+                    f"escale={EnergyScaleCorrection:.3f}, "
+                    f"success={result.success}, message={result.message}"
+                )
+
+            # print(
+            #     f"[{PM_TAG}] Chi2 normalization:"
+            #     f" scale = {ScalingFactor:.5f},"
+            #     f" escale = {EnergyScaleCorrection:.5f},"
+            #     f" chi2 = {chi2_min:.2f},"
+            #     f" ndof = {ndof},"
+            #     f" chi2/ndf = {chi2_min/ndof:.2f}"
+            # )
+
         case 'rising':
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > MiddleComptonEdge - 0.025) & (xOuter < MiddleComptonEdge + 0.025)])
             yComptonEdge_Inner = numpy.mean(yInner[(xInner > MiddleComptonEdge - 0.025) & (xInner < MiddleComptonEdge + 0.025)])
@@ -179,58 +386,68 @@ def ExtractICPeak(
                 (xInner > MiddleComptonEdge - 0.025) &
                 (xInner < MiddleComptonEdge + 0.025)
             )
-            print("MinimumComptonEdge =", MinimumComptonEdge)
-            print("ComptonEdgeIdx =", ComptonEdgeIdx)
-            print("MiddleComptonEdge =", MiddleComptonEdge)
-            print("selected bins =", numpy.sum(mask_inner))
+            # print("MinimumComptonEdge =", MinimumComptonEdge)
+            # print("ComptonEdgeIdx =", ComptonEdgeIdx)
+            # print("MiddleComptonEdge =", MiddleComptonEdge)
+            # print("selected bins =", numpy.sum(mask_inner))
 
-            print(xInner[mask_inner])
-            #print(yInner[mask_inner])
-            print(yInner)
+            # print(xInner[mask_inner])
+            # #print(yInner[mask_inner])
+            # print(yInner)
             CE = MiddleComptonEdge
+            ScalingFactor = yComptonEdge_Inner / yComptonEdge_Outer 
         case 'min':
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > MinimumComptonEdge - 0.025) & (xOuter < MinimumComptonEdge + 0.025)])
             yComptonEdge_Inner = numpy.mean(yInner[(xInner > MinimumComptonEdge - 0.025) & (xInner < MinimumComptonEdge + 0.025)])
             CE = MinimumComptonEdge
+            ScalingFactor = yComptonEdge_Inner / yComptonEdge_Outer 
         case 'max':
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > ComptonEdge - 0.025) & (xOuter < ComptonEdge + 0.025)])
             yComptonEdge_Inner = numpy.mean(yInner[(xInner > ComptonEdge - 0.025) & (xInner < ComptonEdge + 0.025)])
             CE = ComptonEdge
+            ScalingFactor = yComptonEdge_Inner / yComptonEdge_Outer 
         case _:
             print("Unavailable option, falling back to `rising`.")
             yComptonEdge_Outer = numpy.mean(yOuter[(xOuter > MiddleComptonEdge - 0.025) & (xOuter < MiddleComptonEdge + 0.025)])
             yComptonEdge_Inner = numpy.mean(yInner[(xInner > MiddleComptonEdge - 0.025) & (xInner < MiddleComptonEdge + 0.025)])
             CE = MiddleComptonEdge
-    ScalingFactor = yComptonEdge_Inner / yComptonEdge_Outer 
+    
 
+    # escale and chi2_min only exist for 'chi2scale'/'chi2'; default them
+    # for the other modes so the return signature is always consistent
+    if MODE != 'chi2scale':
+        EnergyScaleCorrection = 1.0
+
+    if MODE not in ('chi2', 'chi2scale'):
+        chi2_min = numpy.nan
     # if there's an external scale factor, use that instead...
     if ANALYSIS_CONFIGURATION[f'ExternalScaleFactor{PM_TAG}Mode']:
         ScalingFactor = ANALYSIS_CONFIGURATION[f'ExternalScaleFactor{PM_TAG}']
 
     # logging...
-    print(f"[{PM_TAG}] compton edge position is {ComptonEdge}." )
-    print(f"[{PM_TAG}] minimum edge position is {MinimumComptonEdge}." )
-    print(f"[{PM_TAG}] middle edge position is {MiddleComptonEdge}." )
+    # print(f"[{PM_TAG}] compton edge position is {ComptonEdge}." )
+    # print(f"[{PM_TAG}] minimum edge position is {MinimumComptonEdge}." )
+    # print(f"[{PM_TAG}] middle edge position is {MiddleComptonEdge}." )
 
-    print(f"[{PM_TAG}] Inner/outer scale factor is {ScalingFactor}." )
-    print("len xInner", len(xInner))
-    print("len xOuter", len(xOuter))
+    # print(f"[{PM_TAG}] Inner/outer scale factor is {ScalingFactor}." )
+    # print("len xInner", len(xInner))
+    # print("len xOuter", len(xOuter))
 
-    print("xInner head")
-    print(xInner[:10])
+    # print("xInner head")
+    # print(xInner[:10])
 
-    print("xOuter head")
-    print(xOuter[:10])
+    # print("xOuter head")
+    # print(xOuter[:10])
 
-    print("yInner head")
-    print(yInner[:10])
+    # print("yInner head")
+    # print(yInner[:10])
 
-    print("yOuter head")
-    print(yOuter[:10])
+    # print("yOuter head")
+    # print(yOuter[:10])
     # equalize x axis
     xLow = numpy.max([numpy.min(xInner), numpy.min(xOuter)])
     xHigh = numpy.min([numpy.max(xInner), numpy.max(xOuter)])
-    print('xlow',xLow,'xhigh',xHigh)
+    # print('xlow',xLow,'xhigh',xHigh)
     # get difference between inner spectrum and normalized outer spectrum
     InterpOuter = scipy.interpolate.interp1d(xOuter, yOuter, bounds_error=False, fill_value=0)
     yOuter_interp = InterpOuter(xInner)
@@ -260,10 +477,10 @@ def ExtractICPeak(
     max_before_04 = numpy.max(IC[mask_low])
 
 
-    print(
-        f"MASK PEAK {Timestamp}  "
-        f"max(IC[x>0.4]) = {max_after_04:.1f}"
-    )
+    # print(
+    #     f"MASK PEAK {Timestamp}  "
+    #     f"max(IC[x>0.4]) = {max_after_04:.1f}"
+    # )
 
     if max_after_04 < 500 and max_before_04 > 10000:
         print(f"BAD SPECTRUM: {MeasurementPath}")   
@@ -303,10 +520,50 @@ def ExtractICPeak(
         elif PM_TAG == "Short":
             ax.set_xlim(0.1,1.7)
 
-    # extract IC peak
+    # extract IC peak, excluding the known test-pulse region
     IC_PEAK_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}ICPeakSearchLimits']
-    IC_Pos_Idx = numpy.where((xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1]))[0][numpy.argmax(IC[(xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1])])]
-    IC_Pos = xIC[IC_Pos_Idx] 
+    TEST_PULSE_EXCLUDE = ANALYSIS_CONFIGURATION.get(f'{PM_TAG}TestPulseExclude', None)
+
+    search_mask = (xIC >= IC_PEAK_LIMITS[0]) & (xIC <= IC_PEAK_LIMITS[1])
+
+    if TEST_PULSE_EXCLUDE is not None:
+        search_mask &= ~(
+            (xIC >= TEST_PULSE_EXCLUDE[0]) &
+            (xIC <= TEST_PULSE_EXCLUDE[1])
+        )
+
+    # Reject measurements where there's no real signal outside the
+    # test-pulse region — only noise/nothing below the exclusion band
+    MIN_PEAK_COUNTS = ANALYSIS_CONFIGURATION.get(f'{PM_TAG}MinPeakCounts', 0)
+
+    if not numpy.any(search_mask) or numpy.max(IC[search_mask]) <= MIN_PEAK_COUNTS:
+
+        print(
+            f"REJECTED: {Timestamp} "
+            f"{PM_TAG} no signal found outside test-pulse region "
+            f"(max in search window = "
+            f"{numpy.max(IC[search_mask]) if numpy.any(search_mask) else float('nan'):.1f})"
+        )
+        if DEBUG_MODE:
+            return [
+                numpy.full(n_pars, numpy.nan),   # pars
+                numpy.full(n_pars, numpy.nan),   # errs
+                ScalingFactor,                   # or numpy.nan if not defined yet
+                numpy.nan,                       # CE / edge
+                numpy.array([]),                 # xIC
+                numpy.array([]),                 # IC
+            ]
+        
+        return [
+            -1, -1, -1, -1, -1, -1,
+            InnerMaxHeight,
+            InnerMaxPosition,
+            -1, -1
+        ]
+
+    IC_Pos_Idx = numpy.where(search_mask)[0][numpy.argmax(IC[search_mask])]
+    IC_Pos = xIC[IC_Pos_Idx]
+
     if PLOT:
         ax.axvline(
             IC_Pos,
@@ -319,7 +576,7 @@ def ExtractICPeak(
     # fit the IC peak around the identified max
     ICFitFunction = ANALYSIS_CONFIGURATION[f'ICFitter']
     GAUS_FIT_LIMITS = ANALYSIS_CONFIGURATION[f'{PM_TAG}GausFitLimits']
-    print('peak search limits',IC_PEAK_LIMITS)
+    # print('peak search limits',IC_PEAK_LIMITS)
     x_fit_data=xIC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
     y_fit_data=IC[(xIC > IC_Pos - GAUS_FIT_LIMITS[0]) & (xIC < IC_Pos + GAUS_FIT_LIMITS[1])]
 
@@ -342,9 +599,9 @@ def ExtractICPeak(
         errs = numpy.sqrt(numpy.diag(covs))
     except RuntimeError:
         print(f"Catched a fit failure in {MeasurementPath}. Please look into it.")
-        pars = numpy.ones(3)
-        errs = numpy.ones(3)
-        covs = numpy.ones(3)
+        pars = numpy.ones(4)
+        errs = numpy.ones(4)
+        covs = numpy.ones(4)
     m1, m2, m3, m4 = pars
     #m1, m2, m3 = pars
 
@@ -392,10 +649,22 @@ def ExtractICPeak(
             color='red'
         )
 
-#    if not DEBUG_MODE:
-    return [pars[1], errs[1], ScalingFactor, m4, IC_Integral ]
-#    else:
-#        return [pars, errs, ScalingFactor, CE, numpy.array(xIC).astype(float), numpy.array(IC).astype(float)]
+    if not DEBUG_MODE:
+        return [
+            pars[1],
+            errs[1],
+            ScalingFactor,
+            m4,
+            IC_Integral,
+            CE,
+            InnerMaxHeight,
+            InnerMaxPosition,
+            EnergyScaleCorrection,
+            chi2_min
+        ]
+    else:
+        return [pars, errs, ScalingFactor, CE, numpy.array(xIC).astype(float), numpy.array(IC).astype(float)]
+
 
 def GetAsymptoticPrMVoltage(
     ShortIC,
@@ -517,14 +786,14 @@ def ExtractICPeakFromData(
     # make copies so original data are untouched
     Data = [d.copy() for d in Data]
 
-    # # apply calibration
-    # Data[CH_INNER]['BinCenter'] /= (
-    #     ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
-    # )
+    # apply calibration
+    Data[CH_INNER]['BinCenter'] /= (
+        ANALYSIS_CONFIGURATION[f'Inner{PM_TAG}Calibration']
+    )
 
-    # Data[CH_OUTER]['BinCenter'] /= (
-    #     ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
-    # )
+    Data[CH_OUTER]['BinCenter'] /= (
+        ANALYSIS_CONFIGURATION[f'Outer{PM_TAG}Calibration']
+    )
 
     # spectra
     xInner = Data[CH_INNER]['BinCenter'].to_numpy()
@@ -532,6 +801,7 @@ def ExtractICPeakFromData(
 
     xOuter = Data[CH_OUTER]['BinCenter'].to_numpy()
     yOuter = Data[CH_OUTER]['Population'].to_numpy()
+
 
     # --------------------------------------------------
     # Compton edge search

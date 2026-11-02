@@ -1,6 +1,9 @@
 import pathlib
 import datetime
 import inspect
+import h5py
+import numpy as np
+import pandas as pd
 
 def IterateCERN_CSV(
     CampaignPath,
@@ -16,16 +19,13 @@ def IterateCERN_CSV(
     print(CampaignPath)
     print(list(CampaignPath.glob("Record_*.csv"))[:5])
     Output = []
+    Failed = []
 
     MONTH_ABBR = {
         'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4,
         'May': 5, 'Jun': 6, 'Jul': 7, 'Aug': 8,
         'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
     }
-
-    # ----------------------------------------
-    # LOOP INSIDE FUNCTION
-    # ----------------------------------------
 
     for FilePath in sorted(CampaignPath.glob("Record_*.csv")):
 
@@ -53,23 +53,23 @@ def IterateCERN_CSV(
         ):
             continue
 
+        try:
 
+            if COLDBOX and "Timestamp" in inspect.signature(Analyze).parameters:
+                CHOutput = Analyze(FilePath, Timestamp=t)
+            else:
+                CHOutput = Analyze(FilePath)
 
-        if COLDBOX and "Timestamp" in inspect.signature(Analyze).parameters:
-            print('timestamping',COLDBOX)
-            CHOutput = Analyze(FilePath, Timestamp=t)
-        else:
-            CHOutput = Analyze(FilePath)
+            CHOutput.extend([t])
+            Output.append(CHOutput)
 
+        except Exception as e:
 
+            print(f"  -> FAILED: {FilePath} ({repr(e)})")
+            Failed.append((FilePath, repr(e)))
 
-        CHOutput.extend([t])
-
-        Output.append(CHOutput)
-
-    # ----------------------------------------
-    # RETURN OUTSIDE LOOP
-    # ----------------------------------------
+    print(f"\n[IterateCERN_CSV] Total measurements: {len(Output)}")
+    print(f"[IterateCERN_CSV] Total failures: {len(Failed)}")
 
     return Output
 
@@ -84,6 +84,7 @@ def IterateCERN(
     EXCLUDE_WINDOW=None,
 ):
     import os
+    import inspect
     CampaignPath = pathlib.Path(CampaignPath)
 
     Output = []
@@ -94,7 +95,7 @@ def IterateCERN(
         print(p, "DIR" if p.is_dir() else "FILE")
 
     
-
+    accepts_timestamp = "Timestamp" in inspect.signature(Analyze).parameters
     # days
     for DayPath in sorted(CampaignPath.glob('*')):
 
@@ -162,13 +163,16 @@ def IterateCERN(
                     ):
                         continue
 
-                    CHOutput = Analyze(MinutePath)
+                    if accepts_timestamp:
+                        CHOutput = Analyze(MinutePath, Timestamp=t)
+                    else:
+                        CHOutput = Analyze(MinutePath)
 
                     CHOutput.extend([t])
 
                     Output.append(CHOutput)
 
-                    print("      -> success")
+                    print("      -> success",CHOutput)
 
                 except Exception as e:
 
@@ -178,4 +182,55 @@ def IterateCERN(
 
     print(f"\n[IterateCERN] Total measurements: {len(Output)}")
 
+    return Output
+import datetime
+import pathlib
+import h5py
+import numpy
+import pandas
+
+N_CHANNELS = 6   # F1-F4 = purity monitor channels, F5/F6 = auxiliary (test pulse, ...)
+
+def ReadH5Channel(group, row):
+    """One channel's histogram for one row, or None if unavailable."""
+    if not group['available'][row]:
+        return None
+    n = int(group['n_bins'][row])
+    offset = group['offset'][row]
+    width = group['bin_width'][row]
+    counts = group['counts'][row, :n]
+    return pandas.DataFrame({
+        'BinCenter': offset + width * numpy.arange(n),
+        'Population': counts.astype(float),
+    })
+
+def IterateH5Campaign(campaign_path, Analyze, START_FROM=None, END_AT=None):
+    """
+    Iterate over every row of every .h5 file in a directory and call
+    Analyze(Data, Timestamp=t). Data[i] is channel F{i+1} as a DataFrame
+    with BinCenter/Population, or None if unavailable in that row.
+    Indices 0-3 are F1-F4; indices 4 and 5 are F5 and F6.
+    """
+    campaign_path = pathlib.Path(campaign_path)
+    Output = []
+    for file_path in sorted(campaign_path.glob("*.h5")):
+        with h5py.File(file_path, 'r') as f:
+            n_rows = f['timestamp'].shape[0]
+            for row in range(n_rows):
+                t = datetime.datetime.fromisoformat(f['timestamp'][row].decode('utf-8'))
+                if START_FROM is not None and t <= START_FROM:
+                    continue
+                if END_AT is not None and t >= END_AT:
+                    continue
+                try:
+                    Data = [
+                        ReadH5Channel(f[f'F{i+1}'], row) if f'F{i+1}' in f else None
+                        for i in range(N_CHANNELS)
+                    ]
+                    result = Analyze(str(file_path), Data=Data, Timestamp=t)
+                    if result is not None:
+                        Output.append(result)
+                except Exception as e:
+                    print(f"  -> FAILED: {file_path} row {row} ({e!r})")
+    print(f"\n[IterateH5Campaign] Total measurements: {len(Output)}")
     return Output

@@ -122,6 +122,7 @@ def IterateCERN(
 
 def GaussianFitToChannel(
     MeasurementPath,
+    Data=None,                  # <-- new: allow passing pre-loaded data
     Timestamp=None, 
     rebin = False,
     debug = False,
@@ -130,6 +131,7 @@ def GaussianFitToChannel(
     DELIMITER = ';',
     MASK_TESTPULSE = False,
     TESTPULSE_LOW_LIM = None,
+    TESTPULSE_HIGH_LIM = None,
     SKIP_NROWS = 0,
     BINNAME = 'BinCenter',
     COUNTNAME = 'Population'
@@ -158,24 +160,35 @@ def GaussianFitToChannel(
     """
     
     Output = []
-    print(f"analyzing File: {MeasurementPath}")
-    # extract measurement data
-    if IS_DT5781:
-        Data = ExtractSingleMeasurement(MeasurementPath,
-            CHANNEL_KEY = 'CH*', N_SKIP_LINES = 3, COL_NAMES = ['c0', 'c1', 'c2'], DELIMITER = ' ')
-    if not IS_DT5781 and IS_CSV:
-        Data = ExtractSingleMeasurement(
-            MeasurementPath,
-            IS_CSV = True,
-            COL_NAMES = ['binCenter', 'F1', 'F2', 'F3', 'F4'],
-            DELIMITER = ','
-        )
+    
+    if Data is None:
+
+        print(f"analyzing File: {MeasurementPath}")
+        # extract measurement data
+        if IS_DT5781:
+            Data = ExtractSingleMeasurement(MeasurementPath,
+                CHANNEL_KEY = 'CH*', N_SKIP_LINES = 3, COL_NAMES = ['c0', 'c1', 'c2'], DELIMITER = ' ')
+        if not IS_DT5781 and IS_CSV:
+            Data = ExtractSingleMeasurement(
+                MeasurementPath,
+                IS_CSV = True,
+                COL_NAMES = ['binCenter', 'F1', 'F2', 'F3', 'F4'],
+                DELIMITER = ','
+            )
+        else:
+            Data = ExtractSingleMeasurement(MeasurementPath,
+                DELIMITER = DELIMITER)
+
     else:
-        Data = ExtractSingleMeasurement(MeasurementPath,
-            DELIMITER = DELIMITER)
+
+        if debug:
+            print(f"[Analyze] Using pre-loaded Data ({Timestamp})")
+        # avoid modifying caller's spectra
+        Data = [d.copy() for d in Data]
 
     if debug:
         print(f"[Analyze] Extracted {len(Data)} channels")
+
 
     for i, CHData in enumerate(Data):
         print(f"\n========== CHANNEL {i} ==========",TESTPULSE_LOW_LIM[i])
@@ -209,10 +222,18 @@ def GaussianFitToChannel(
         FIT_MIN = TESTPULSE_LOW_LIM[i]
         FIT_MAX = TESTPULSE_LOW_LIM[i]+0.4
 
-        if Timestamp == None:
-            mask = (x >= FIT_MIN) & (x <= FIT_MAX)
-        else :
-            mask = True
+        FIT_MIN = TESTPULSE_LOW_LIM[i]
+        FIT_MAX = TESTPULSE_LOW_LIM[i] + 0.4
+
+        FIT_MAX = (
+            TESTPULSE_HIGH_LIM[i]
+            if TESTPULSE_HIGH_LIM is not None
+            else TESTPULSE_LOW_LIM[i] + 0.4
+        )
+        mask = (x >= FIT_MIN) & (x <= FIT_MAX)
+
+        xfit = x[mask]
+        yfit = y[mask]
 
         # -----------------------------------------
         # initial guesses
@@ -355,13 +376,21 @@ def GaussianFitToChannel(
             expo_part  = pars[3] * numpy.exp(-pars[4] * xfine)
 
             fig, ax = plt.subplots(figsize=(6,4))
-
+            ax.set_xlim(1.1,1.4)
             ax.step(x, y, where='mid', alpha=0.6, label='Data')
 
             ax.plot(xfine, yfine, lw=2, label='Total fit')
             ax.plot(xfine, gaus_part, ls='--', label='Gaussian')
             ax.plot(xfine, expo_part, ls=':', label='Exponential')
 
+            ax.axvline(pars[1], color='k', ls='--', lw=1, alpha=0.7)
+
+            title = f"Channel {i}: peak = {pars[1]:.5f} V"
+            if Timestamp is not None:
+                title += f" — {Timestamp:%Y-%m-%d %H:%M:%S}"
+
+            ax.set_title(title)
+            ax.set_ylim(0,400)
             ax.legend()
             plt.show()
         Output.append(pars[1]) ###< peak

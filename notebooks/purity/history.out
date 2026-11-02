@@ -1,0 +1,16 @@
+ 1019  sh runPrM.sh
+ 1020  ls -latr ../../data/cern_csv
+ 1021  ls -latr ../../data/cern_csv/2026_Aug
+ 1022  vi runPrM.sh
+ 1023  rm -f runPrM.sh
+ 1024  vi runPrM.sh
+ 1025  sh runPrM.sh
+ 1026  rm -f runPrM.sh
+ 1027  vi runPrM.sh
+ 1028  rm -f runPrM.sh
+ 1029  vi runPrM.sh
+ 1030  sh runPrM.sh
+ 1031  sh runPrM.sh
+ 1032  ls ../../data/cern_csv
+ 1033  ls 
+ 1034  history | grep pip
